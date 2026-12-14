@@ -152,8 +152,8 @@
   const current = () => VARIANTS[vIndex(Math.round(hpos))];
 
   // ---------- ばね ----------
-  // 通常は行き過ぎがほぼない減衰、行き過ぎて戻るは減衰を弱める（約1割行き過ぎる）
-  const ZETA_NORMAL = 0.92, ZETA_BOUNCE = 0.6;
+  // 通常は行き過ぎがほぼない減衰、行き過ぎて戻るは減衰を弱める（約4%行き過ぎる）
+  const ZETA_NORMAL = 0.92, ZETA_BOUNCE = 0.72;
   function makeSpring() { return { active: false, target: 0, vel: 0, k: 170, c: 24 }; }
   const vs = makeSpring();  // 縦
   const hs = makeSpring();  // 横
