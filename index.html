@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>縦型スクロール再現</title>
-<meta name="claude:search" content="縦型ショート動画のフィードのスワイプの動きだけを再現するページ。単色の背景が1画面ずつ上下に切り替わり、自動スクロールの速さが数十秒かけて速くなったり遅くなったりする。ドラッグやスワイプ、ホイール、矢印キーで手動でも動かせる。文字やボタンはなく、色の画面だけが流れる。">
+<meta name="claude:search" content="縦型ショート動画のフィードのスワイプの動きだけを再現するページ。色の背景が1画面ずつ上下に切り替わり、自動スクロールの速さが数十秒かけて変わる。横スワイプで単色・グラデーション背景・流れるグラデーションと、行き過ぎて戻る動きの有無を切り替えられる。文字やボタンはなく、色の画面だけが流れる。">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
@@ -29,70 +29,158 @@
   @media (max-aspect-ratio: 9/16), (max-width: 520px) {
     .frame { width: 100vw; height: 100dvh; aspect-ratio: auto; border-radius: 0; }
   }
-  .panel {
-    position: absolute; left: 0; top: 0; width: 100%; height: 100%;
-    will-change: transform;
+  .col { position: absolute; inset: 0; overflow: hidden; will-change: transform; }
+  .panel, .flow { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  .panel { will-change: transform; }
+
+  /* バリエーション切替時だけ出す点 */
+  .dots {
+    position: absolute; top: 14px; left: 0; right: 0;
+    display: flex; justify-content: center; gap: 14px;
+    pointer-events: none;
+    opacity: 0; transition: opacity .4s;
   }
+  .dots.show { opacity: 1; transition: opacity .12s; }
+  .dots .g { display: flex; gap: 5px; }
+  .dots i {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: rgba(255,255,255,.35);
+    box-shadow: 0 0 4px rgba(0,0,0,.25);
+  }
+  .dots i.on { background: #fff; }
 </style>
 </head>
 <body>
-  <div class="frame" id="frame"></div>
+  <div class="frame" id="frame">
+    <div class="dots" id="dots">
+      <div class="g"><i></i><i></i></div>
+      <div class="g"><i></i><i></i></div>
+      <div class="g"><i></i><i></i></div>
+    </div>
+  </div>
 
 <script>
-(() => {
+{
   const frame = document.getElementById('frame');
+  const dotsEl = document.getElementById('dots');
+  const dotEls = [...dotsEl.querySelectorAll('i')];
 
-  // ---------- パネル（4枚を使い回す） ----------
+  // ---------- バリエーション ----------
+  // look: solid（単色）/ panelGrad（グラデーションの入った背景）/ flowGrad（グラデーション自体が流れる）
+  // bounce: 行き過ぎて戻るか
+  const VARIANTS = [
+    { look: 'solid', bounce: false }, { look: 'solid', bounce: true },
+    { look: 'panelGrad', bounce: false }, { look: 'panelGrad', bounce: true },
+    { look: 'flowGrad', bounce: false }, { look: 'flowGrad', bounce: true },
+  ];
+  const NV = VARIANTS.length;
+  const vIndex = c => ((c % NV) + NV) % NV;
+
+  const hue = i => ((i * 137.508 + 200) % 360 + 360) % 360;
+  const solidColor = i => `hsl(${hue(i)}, 70%, 55%)`;
+  const panelGrad = i => `linear-gradient(180deg, hsl(${hue(i)}, 75%, 62%) 0%, hsl(${(hue(i) + 45) % 360}, 75%, 40%) 100%)`;
+
+  // ---------- 表示（横に2列ぶんの枠を使い回す） ----------
   const POOL = 4;
-  const panels = [];
-  for (let k = 0; k < POOL; k++) {
+  const slots = [0, 1].map(() => {
     const el = document.createElement('div');
-    el.className = 'panel';
-    frame.appendChild(el);
-    panels.push({ el, index: null });
-  }
-  const colorFor = i => `hsl(${((i * 137.508 + 200) % 360 + 360) % 360}, 70%, 55%)`;
+    el.className = 'col';
+    const flow = document.createElement('div');
+    flow.className = 'flow';
+    el.appendChild(flow);
+    const panels = [];
+    for (let k = 0; k < POOL; k++) {
+      const p = document.createElement('div');
+      p.className = 'panel';
+      el.appendChild(p);
+      panels.push({ el: p, key: null });
+    }
+    frame.insertBefore(el, dotsEl);
+    return { el, flow, panels, look: null };
+  });
 
-  let H = frame.clientHeight;
-  window.addEventListener('resize', () => { H = frame.clientHeight; });
+  let H = frame.clientHeight, W = frame.clientWidth;
+  window.addEventListener('resize', () => { H = frame.clientHeight; W = frame.clientWidth; });
 
-  // pos はパネル単位のスクロール位置（0 = 0番が全面表示）
-  let pos = 0;
+  let pos = 0;   // 縦の位置（パネル単位）
+  let hpos = 0;  // 横の位置（バリエーション単位）
+  const m = location.hash.match(/^#v([1-6])$/);
+  if (m) hpos = +m[1] - 1;
 
-  function render() {
+  function renderSlot(slot, c) {
+    const v = VARIANTS[vIndex(c)];
+    if (slot.look !== v.look) {
+      slot.look = v.look;
+      const isFlow = v.look === 'flowGrad';
+      slot.flow.style.display = isFlow ? 'block' : 'none';
+      slot.panels.forEach(p => { p.el.style.display = isFlow ? 'none' : 'block'; p.key = null; });
+    }
     const first = Math.floor(pos) - 1;
+    if (v.look === 'flowGrad') {
+      // パネル i の色をパネル i の中央に置いた1本のグラデーション
+      const stops = [];
+      for (let i = first; i <= first + 3; i++) {
+        stops.push(`${solidColor(i)} ${((i - pos) * H + H / 2).toFixed(1)}px`);
+      }
+      slot.flow.style.background = `linear-gradient(180deg, ${stops.join(', ')})`;
+      return;
+    }
     for (let k = 0; k < POOL; k++) {
       const i = first + k;
-      const p = panels[((i % POOL) + POOL) % POOL];
-      if (p.index !== i) { p.index = i; p.el.style.background = colorFor(i); }
+      const p = slot.panels[((i % POOL) + POOL) % POOL];
+      const key = v.look + ':' + i;
+      if (p.key !== key) {
+        p.key = key;
+        p.el.style.background = v.look === 'solid' ? solidColor(i) : panelGrad(i);
+      }
       p.el.style.transform = `translate3d(0, ${((i - pos) * H).toFixed(2)}px, 0)`;
     }
   }
 
-  // ---------- ばね（吸着） ----------
-  const spring = { active: false, target: 0, vel: 0 };
-  const K = 170, C = 2 * Math.sqrt(K) * 0.92;
-  function springTo(target, vel = spring.vel) {
-    spring.active = true; spring.target = target; spring.vel = vel;
-  }
-  function stepSpring(dt) {
-    spring.vel += (K * (spring.target - pos) - C * spring.vel) * dt;
-    pos += spring.vel * dt;
-    if (Math.abs(spring.target - pos) < 0.0005 && Math.abs(spring.vel) < 0.002) {
-      pos = spring.target; spring.vel = 0; spring.active = false;
+  function render() {
+    const c0 = Math.floor(hpos);
+    for (const c of [c0, c0 + 1]) {
+      const slot = slots[((c % 2) + 2) % 2];
+      const off = c - hpos;
+      if (off <= -1 || off >= 1) { slot.el.style.display = 'none'; continue; }
+      slot.el.style.display = 'block';
+      slot.el.style.transform = `translate3d(${(off * W).toFixed(2)}px, 0, 0)`;
+      renderSlot(slot, c);
     }
+  }
+
+  const current = () => VARIANTS[vIndex(Math.round(hpos))];
+
+  // ---------- ばね ----------
+  // 通常は行き過ぎがほぼない減衰、行き過ぎて戻るは減衰を弱める（約4%行き過ぎる）
+  const ZETA_NORMAL = 0.92, ZETA_BOUNCE = 0.72;
+  function makeSpring() { return { active: false, target: 0, vel: 0, k: 170, c: 24 }; }
+  const vs = makeSpring();  // 縦
+  const hs = makeSpring();  // 横
+  function springTo(s, target, vel, omega, zeta) {
+    s.active = true; s.target = target; s.vel = vel;
+    s.k = omega * omega; s.c = 2 * zeta * omega;
+  }
+  function stepSpring(s, x, dt) {
+    // 細かく刻んで安定させる
+    const n = Math.ceil(dt / 0.004), h = dt / n;
+    for (let j = 0; j < n; j++) {
+      s.vel += (s.k * (s.target - x) - s.c * s.vel) * h;
+      x += s.vel * h;
+    }
+    if (Math.abs(s.target - x) < 0.0005 && Math.abs(s.vel) < 0.002) { x = s.target; s.vel = 0; s.active = false; }
+    return x;
+  }
+  const OMEGA_MANUAL = 13;
+  function vSpringManual(target, vel) {
+    springTo(vs, target, vel, OMEGA_MANUAL, current().bounce ? ZETA_BOUNCE : ZETA_NORMAL);
   }
 
   // ---------- 自動スクロール ----------
   const auto = {
-    on: true,
-    resumeAt: 0,      // 手動操作後に再開する時刻
-    running: false,
-    t: 0,             // 緩急用の時間（自動中だけ進む）
-    phase: 'dwell', phaseT: 0, dwell: 1, moveDur: 0.5, from: 0, to: 0,
+    on: true, resumeAt: 0, running: false, t: 0,
+    phase: 'dwell', phaseT: 0, dwell: 1, moveDur: 0.5, from: 0, to: 0, bounce: false,
   };
-
-  // ゆっくり変わる乱数（値ノイズ）
   const rnd = [];
   function noiseAt(x) {
     const i = Math.floor(x), f = x - i;
@@ -100,8 +188,7 @@
     const s = f * f * (3 - 2 * f);
     return rnd[i] * (1 - s) + rnd[i + 1] * s;
   }
-  // 速さの倍率：-1〜1 の波を指数で倍率に変換（約 ×0.35〜×2.8）
-  // 大きな波は約90秒周期、小さな波は約37秒周期、乱数は約20秒ごとに次の値へ移る
+  // 速さの倍率（約 ×0.35〜×2.8）。大きな波は約90秒、小さな波は約37秒、乱数は約20秒ごと
   const TAU = Math.PI * 2;
   function tempo(t) {
     const w = 0.55 * Math.sin(TAU * t / 90) + 0.3 * Math.sin(TAU * t / 37 + 1.3);
@@ -116,15 +203,31 @@
   }
   function startMove() {
     auto.phase = 'move'; auto.phaseT = 0;
-    auto.from = pos;
-    auto.to = Math.floor(pos + 1e-6) + 1;
     auto.moveDur = Math.min(1.1, Math.max(0.16, 0.55 / Math.sqrt(tempo(auto.t))));
+    const base = vs.active ? vs.target : pos;
+    auto.from = pos;
+    auto.to = Math.abs(base - Math.round(base)) < 0.01 ? Math.round(base) + 1 : Math.ceil(base);
+    if (auto.bounce) {
+      // 減衰の弱いばねで移動（移動時間に合わせて固さを決める）
+      springTo(vs, auto.to, vs.active ? vs.vel : 0, 5.5 / auto.moveDur, ZETA_BOUNCE);
+    } else {
+      vs.active = false; vs.vel = 0;
+    }
+  }
+  function beginAuto() {
+    auto.bounce = current().bounce;
+    if (!auto.bounce) { vs.active = false; vs.vel = 0; }
+    // 中途半端な位置で止まっていたら次のパネルへ移ってから始める（ばねが動いている間は任せる）
+    const between = Math.abs(pos - Math.round(pos)) > 0.01;
+    if (between && !vs.active) startMove(); else startDwell();
   }
   function stepAuto(dt) {
     auto.t += dt;
     auto.phaseT += dt;
     if (auto.phase === 'dwell') {
       if (auto.phaseT >= auto.dwell) startMove();
+    } else if (auto.bounce) {
+      if (auto.phaseT >= auto.moveDur) startDwell();  // ばねは止まるまで動き続ける
     } else {
       const x = Math.min(1, auto.phaseT / auto.moveDur);
       pos = auto.from + (auto.to - auto.from) * easeInOutCubic(x);
@@ -136,10 +239,28 @@
     auto.on = !auto.on;
     auto.running = false;
     if (auto.on) auto.resumeAt = 0;
-    else springTo(Math.round(pos), 0);
+    else vSpringManual(Math.round(vs.active ? vs.target : pos), vs.vel);
   }
   function interruptAuto() { auto.running = false; auto.resumeAt = Infinity; }
   function scheduleResume() { auto.resumeAt = performance.now() + 1500; }
+
+  // ---------- 切替表示 ----------
+  let dotsTimer = 0, shownV = null;
+  function showDots(c) {
+    const v = vIndex(c);
+    dotEls.forEach((d, k) => d.classList.toggle('on', k === v));
+    dotsEl.classList.add('show');
+    clearTimeout(dotsTimer);
+    dotsTimer = setTimeout(() => dotsEl.classList.remove('show'), 1500);
+    if (shownV !== v) {
+      shownV = v;
+      try { history.replaceState(null, '', '#v' + (v + 1)); } catch (e) {}
+    }
+  }
+  function hGo(target, vel = hs.vel) {
+    springTo(hs, target, vel, OMEGA_MANUAL, ZETA_NORMAL);
+    showDots(target);
+  }
 
   // ---------- ドラッグ・スワイプ ----------
   let drag = null, lastTap = 0;
@@ -148,35 +269,46 @@
     interruptAuto();
     frame.setPointerCapture(e.pointerId);
     frame.classList.add('dragging');
-    spring.active = false;
+    vs.active = false; hs.active = false;
     const now = performance.now();
-    drag = { id: e.pointerId, startY: e.clientY, startPos: pos, t0: now, samples: [{ y: e.clientY, t: now }] };
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, pos0: pos, hpos0: hpos, axis: null, t0: now,
+             samples: [{ x: e.clientX, y: e.clientY, t: now }] };
   });
   frame.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.id) return;
-    pos = drag.startPos - (e.clientY - drag.startY) / H;
+    const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+    if (!drag.axis) {
+      if (Math.hypot(dx, dy) < 8) return;
+      drag.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    }
+    if (drag.axis === 'y') pos = drag.pos0 - dy / H;
+    else hpos = drag.hpos0 - dx / W;
     const now = performance.now();
-    drag.samples.push({ y: e.clientY, t: now });
+    drag.samples.push({ x: e.clientX, y: e.clientY, t: now });
     while (drag.samples.length > 2 && now - drag.samples[0].t > 100) drag.samples.shift();
   });
+  function releaseTarget(cur, start, vel) {
+    const s = Math.round(start);
+    let t = Math.abs(vel) > 0.7 ? (vel > 0 ? Math.floor(cur) + 1 : Math.ceil(cur) - 1) : Math.round(cur);
+    return Math.max(s - 1, Math.min(s + 1, t));
+  }
   function endDrag(e) {
     if (!drag || e.pointerId !== drag.id) return;
     frame.classList.remove('dragging');
     const s = drag.samples, now = performance.now();
-    let vel = 0; // パネル/秒（正 = 次のパネルへ）
+    let vx = 0, vy = 0; // 単位/秒（正 = 次へ）
     if (s.length >= 2) {
       const a = s[0], b = s[s.length - 1], dt = (b.t - a.t) / 1000;
-      if (dt > 0 && now - b.t < 80) vel = -((b.y - a.y) / H) / dt;
+      if (dt > 0 && now - b.t < 80) { vx = -((b.x - a.x) / W) / dt; vy = -((b.y - a.y) / H) / dt; }
     }
-    const startIdx = Math.round(drag.startPos);
-    let target = Math.abs(vel) > 0.7
-      ? (vel > 0 ? Math.floor(pos) + 1 : Math.ceil(pos) - 1)
-      : Math.round(pos);
-    target = Math.max(startIdx - 1, Math.min(startIdx + 1, target));
-    springTo(target, vel);
-
+    if (drag.axis === 'x') {
+      hGo(releaseTarget(hpos, drag.hpos0, vx), vx);
+      vSpringManual(Math.round(pos), 0);
+    } else {
+      vSpringManual(releaseTarget(pos, drag.pos0, vy), vy);
+    }
     // ダブルタップ判定（ほぼ動かさない短いタップが2回）
-    const isTap = Math.abs(e.clientY - drag.startY) < 8 && now - drag.t0 < 300;
+    const isTap = !drag.axis && now - drag.t0 < 300;
     drag = null;
     if (isTap && now - lastTap < 320) { lastTap = 0; toggleAuto(); return; }
     if (isTap) lastTap = now;
@@ -186,23 +318,47 @@
   frame.addEventListener('pointercancel', endDrag);
 
   // ---------- ホイール・キー ----------
-  function go(dir) {
+  function vGo(dir) {
     interruptAuto();
-    springTo((spring.active ? spring.target : Math.round(pos)) + dir);
+    vSpringManual((vs.active ? vs.target : Math.round(pos)) + dir, vs.vel);
     scheduleResume();
   }
+  function hStep(dir) {
+    interruptAuto();
+    hGo((hs.active ? hs.target : Math.round(hpos)) + dir);
+    vSpringManual(Math.round(vs.active ? vs.target : pos), vs.vel);
+    scheduleResume();
+  }
+  // URL の末尾（#v1〜#v6）が変わったらそのバリエーションへ移る
+  window.addEventListener('hashchange', () => {
+    const mm = location.hash.match(/^#v([1-6])$/);
+    if (!mm) return;
+    const want = +mm[1] - 1, now = Math.round(hs.active ? hs.target : hpos);
+    if (vIndex(now) === want) return;
+    let d = want - vIndex(now);
+    if (d > NV / 2) d -= NV; else if (d < -NV / 2) d += NV;
+    hStep(d);
+  });
+
   let lastWheelEvt = 0, lastAccept = 0;
   window.addEventListener('wheel', e => {
     e.preventDefault();
     const now = performance.now(), gap = now - lastWheelEvt;
     lastWheelEvt = now;
-    if (Math.abs(e.deltaY) < 3) return;
-    if (gap > 180 || now - lastAccept > 900) { lastAccept = now; go(e.deltaY > 0 ? 1 : -1); }
+    const horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    const d = horiz ? e.deltaX : e.deltaY;
+    if (Math.abs(d) < 3) return;
+    if (gap > 180 || now - lastAccept > 900) {
+      lastAccept = now;
+      horiz ? hStep(d > 0 ? 1 : -1) : vGo(d > 0 ? 1 : -1);
+    }
   }, { passive: false });
 
   window.addEventListener('keydown', e => {
-    if (e.key === 'ArrowDown' || e.key === 'PageDown') { e.preventDefault(); go(1); }
-    else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); go(-1); }
+    if (e.key === 'ArrowDown' || e.key === 'PageDown') { e.preventDefault(); vGo(1); }
+    else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); vGo(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); hStep(1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); hStep(-1); }
     else if (e.key === ' ') { e.preventDefault(); toggleAuto(); }
   });
 
@@ -212,15 +368,11 @@
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (auto.on && !drag && now >= auto.resumeAt) {
-      if (!auto.running) {
-        auto.running = true;
-        spring.active = false; spring.vel = 0;
-        if (Math.abs(pos - Math.round(pos)) > 0.01) startMove(); else startDwell();
-      }
+      if (!auto.running) { auto.running = true; beginAuto(); }
       stepAuto(dt);
-    } else if (spring.active) {
-      stepSpring(dt);
     }
+    if (vs.active && !drag) pos = stepSpring(vs, pos, dt);
+    if (hs.active && !drag) hpos = stepSpring(hs, hpos, dt);
     render();
     requestAnimationFrame(loop);
   }
@@ -228,8 +380,8 @@
   requestAnimationFrame(loop);
 
   // 動作確認用
-  window.__scroll = { get pos() { return pos; }, auto, toggleAuto, go, tempo };
-})();
+  window.__scroll = { get pos() { return pos; }, get hpos() { return hpos; }, auto, toggleAuto, vGo, hStep, tempo, current };
+}
 </script>
 </body>
 </html>
