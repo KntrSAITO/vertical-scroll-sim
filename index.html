@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>縦型スクロール再現</title>
+<meta name="claude:search" content="縦型ショート動画のフィードのスワイプの動きだけを再現するページ。単色の背景が1画面ずつ上下に切り替わり、自動スクロールの速さが数十秒かけて速くなったり遅くなったりする。ドラッグやスワイプ、ホイール、矢印キーで手動でも動かせる。文字やボタンはなく、色の画面だけが流れる。">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #0b0b0f;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+  }
+  /* 9:16 の表示枠 */
+  .frame {
+    position: relative;
+    height: min(100dvh, 100vw * 16 / 9);
+    aspect-ratio: 9 / 16;
+    overflow: hidden;
+    border-radius: 22px;
+    background: #000;
+    touch-action: none;
+    cursor: grab;
+  }
+  .frame.dragging { cursor: grabbing; }
+  @media (max-aspect-ratio: 9/16), (max-width: 520px) {
+    .frame { width: 100vw; height: 100dvh; aspect-ratio: auto; border-radius: 0; }
+  }
+  .panel {
+    position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    will-change: transform;
+  }
+</style>
+</head>
+<body>
+  <div class="frame" id="frame"></div>
+
+<script>
+(() => {
+  const frame = document.getElementById('frame');
+
+  // ---------- パネル（4枚を使い回す） ----------
+  const POOL = 4;
+  const panels = [];
+  for (let k = 0; k < POOL; k++) {
+    const el = document.createElement('div');
+    el.className = 'panel';
+    frame.appendChild(el);
+    panels.push({ el, index: null });
+  }
+  const colorFor = i => `hsl(${((i * 137.508 + 200) % 360 + 360) % 360}, 70%, 55%)`;
+
+  let H = frame.clientHeight;
+  window.addEventListener('resize', () => { H = frame.clientHeight; });
+
+  // pos はパネル単位のスクロール位置（0 = 0番が全面表示）
+  let pos = 0;
+
+  function render() {
+    const first = Math.floor(pos) - 1;
+    for (let k = 0; k < POOL; k++) {
+      const i = first + k;
+      const p = panels[((i % POOL) + POOL) % POOL];
+      if (p.index !== i) { p.index = i; p.el.style.background = colorFor(i); }
+      p.el.style.transform = `translate3d(0, ${((i - pos) * H).toFixed(2)}px, 0)`;
+    }
+  }
+
+  // ---------- ばね（吸着） ----------
+  const spring = { active: false, target: 0, vel: 0 };
+  const K = 170, C = 2 * Math.sqrt(K) * 0.92;
+  function springTo(target, vel = spring.vel) {
+    spring.active = true; spring.target = target; spring.vel = vel;
+  }
+  function stepSpring(dt) {
+    spring.vel += (K * (spring.target - pos) - C * spring.vel) * dt;
+    pos += spring.vel * dt;
+    if (Math.abs(spring.target - pos) < 0.0005 && Math.abs(spring.vel) < 0.002) {
+      pos = spring.target; spring.vel = 0; spring.active = false;
+    }
+  }
+
+  // ---------- 自動スクロール ----------
+  const auto = {
+    on: true,
+    resumeAt: 0,      // 手動操作後に再開する時刻
+    running: false,
+    t: 0,             // 緩急用の時間（自動中だけ進む）
+    phase: 'dwell', phaseT: 0, dwell: 1, moveDur: 0.5, from: 0, to: 0,
+  };
+
+  // ゆっくり変わる乱数（値ノイズ）
+  const rnd = [];
+  function noiseAt(x) {
+    const i = Math.floor(x), f = x - i;
+    for (let k = rnd.length; k <= i + 1; k++) rnd.push(Math.random() * 2 - 1);
+    const s = f * f * (3 - 2 * f);
+    return rnd[i] * (1 - s) + rnd[i + 1] * s;
+  }
+  // 速さの倍率：-1〜1 の波を指数で倍率に変換（約 ×0.35〜×2.8）
+  // 大きな波は約90秒周期、小さな波は約37秒周期、乱数は約20秒ごとに次の値へ移る
+  const TAU = Math.PI * 2;
+  function tempo(t) {
+    const w = 0.55 * Math.sin(TAU * t / 90) + 0.3 * Math.sin(TAU * t / 37 + 1.3);
+    const f = Math.max(-1, Math.min(1, w + 0.35 * noiseAt(t / 20)));
+    return Math.exp(1.03 * f);
+  }
+  const easeInOutCubic = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+
+  function startDwell() {
+    auto.phase = 'dwell'; auto.phaseT = 0;
+    auto.dwell = Math.min(5, Math.max(0.08, 1.4 / tempo(auto.t)));
+  }
+  function startMove() {
+    auto.phase = 'move'; auto.phaseT = 0;
+    auto.from = pos;
+    auto.to = Math.floor(pos + 1e-6) + 1;
+    auto.moveDur = Math.min(1.1, Math.max(0.16, 0.55 / Math.sqrt(tempo(auto.t))));
+  }
+  function stepAuto(dt) {
+    auto.t += dt;
+    auto.phaseT += dt;
+    if (auto.phase === 'dwell') {
+      if (auto.phaseT >= auto.dwell) startMove();
+    } else {
+      const x = Math.min(1, auto.phaseT / auto.moveDur);
+      pos = auto.from + (auto.to - auto.from) * easeInOutCubic(x);
+      if (x >= 1) { pos = auto.to; startDwell(); }
+    }
+  }
+
+  function toggleAuto() {
+    auto.on = !auto.on;
+    auto.running = false;
+    if (auto.on) auto.resumeAt = 0;
+    else springTo(Math.round(pos), 0);
+  }
+  function interruptAuto() { auto.running = false; auto.resumeAt = Infinity; }
+  function scheduleResume() { auto.resumeAt = performance.now() + 1500; }
+
+  // ---------- ドラッグ・スワイプ ----------
+  let drag = null, lastTap = 0;
+  frame.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    interruptAuto();
+    frame.setPointerCapture(e.pointerId);
+    frame.classList.add('dragging');
+    spring.active = false;
+    const now = performance.now();
+    drag = { id: e.pointerId, startY: e.clientY, startPos: pos, t0: now, samples: [{ y: e.clientY, t: now }] };
+  });
+  frame.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    pos = drag.startPos - (e.clientY - drag.startY) / H;
+    const now = performance.now();
+    drag.samples.push({ y: e.clientY, t: now });
+    while (drag.samples.length > 2 && now - drag.samples[0].t > 100) drag.samples.shift();
+  });
+  function endDrag(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    frame.classList.remove('dragging');
+    const s = drag.samples, now = performance.now();
+    let vel = 0; // パネル/秒（正 = 次のパネルへ）
+    if (s.length >= 2) {
+      const a = s[0], b = s[s.length - 1], dt = (b.t - a.t) / 1000;
+      if (dt > 0 && now - b.t < 80) vel = -((b.y - a.y) / H) / dt;
+    }
+    const startIdx = Math.round(drag.startPos);
+    let target = Math.abs(vel) > 0.7
+      ? (vel > 0 ? Math.floor(pos) + 1 : Math.ceil(pos) - 1)
+      : Math.round(pos);
+    target = Math.max(startIdx - 1, Math.min(startIdx + 1, target));
+    springTo(target, vel);
+
+    // ダブルタップ判定（ほぼ動かさない短いタップが2回）
+    const isTap = Math.abs(e.clientY - drag.startY) < 8 && now - drag.t0 < 300;
+    drag = null;
+    if (isTap && now - lastTap < 320) { lastTap = 0; toggleAuto(); return; }
+    if (isTap) lastTap = now;
+    scheduleResume();
+  }
+  frame.addEventListener('pointerup', endDrag);
+  frame.addEventListener('pointercancel', endDrag);
+
+  // ---------- ホイール・キー ----------
+  function go(dir) {
+    interruptAuto();
+    springTo((spring.active ? spring.target : Math.round(pos)) + dir);
+    scheduleResume();
+  }
+  let lastWheelEvt = 0, lastAccept = 0;
+  window.addEventListener('wheel', e => {
+    e.preventDefault();
+    const now = performance.now(), gap = now - lastWheelEvt;
+    lastWheelEvt = now;
+    if (Math.abs(e.deltaY) < 3) return;
+    if (gap > 180 || now - lastAccept > 900) { lastAccept = now; go(e.deltaY > 0 ? 1 : -1); }
+  }, { passive: false });
+
+  window.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'PageDown') { e.preventDefault(); go(1); }
+    else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); go(-1); }
+    else if (e.key === ' ') { e.preventDefault(); toggleAuto(); }
+  });
+
+  // ---------- ループ ----------
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (auto.on && !drag && now >= auto.resumeAt) {
+      if (!auto.running) {
+        auto.running = true;
+        spring.active = false; spring.vel = 0;
+        if (Math.abs(pos - Math.round(pos)) > 0.01) startMove(); else startDwell();
+      }
+      stepAuto(dt);
+    } else if (spring.active) {
+      stepSpring(dt);
+    }
+    render();
+    requestAnimationFrame(loop);
+  }
+  render();
+  requestAnimationFrame(loop);
+
+  // 動作確認用
+  window.__scroll = { get pos() { return pos; }, auto, toggleAuto, go, tempo };
+})();
+</script>
+</body>
+</html>
